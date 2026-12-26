@@ -1125,6 +1125,66 @@ def materials_get(ctx, query):
     })
 
 
+@cli.command("materials-download")
+@click.argument("query")
+@click.option("--output", "-o", default="", help="Output file/directory (default: current directory with original name).")
+@click.option("--all", "download_all", is_flag=True, help="Download all matching files (default: first file only).")
+@click.pass_context
+def materials_download(ctx, query, output, download_all):
+    """Search materials by name and download original file(s)."""
+    if not api.has_state():
+        fail(ctx, "no session", 2)
+    client = get_client(ctx)
+    matches = api_call(ctx, client.search_materials, query)
+    files = [m for m in matches if m.get("type") == "file"]
+    if not files:
+        fail(ctx, f"no file match for {query}", 1)
+    selected = files if download_all else files[:1]
+
+    def _safe_name(name):
+        name = (name or "download").replace("\\", "/").split("/")[-1].strip()
+        return name or "download"
+
+    out_arg = (output or "").strip()
+    results = []
+    for node in selected:
+        name = _safe_name(node.get("name"))
+        ext = (node.get("extension") or "").strip()
+        if ext:
+            if not ext.startswith("."):
+                ext = "." + ext
+            if not name.lower().endswith(ext.lower()):
+                name += ext
+        if out_arg:
+            op = Path(out_arg).expanduser()
+            if download_all or out_arg.endswith(("/", os.sep)) or op.is_dir():
+                op.mkdir(parents=True, exist_ok=True)
+                dest = op / name
+            else:
+                dest = op
+        else:
+            dest = Path.cwd() / name
+        data, ctype = api_call(ctx, client.download_material, node)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        results.append({
+            "name": node.get("name"),
+            "path": str(dest),
+            "size": len(data),
+            "content_type": ctype,
+            "document_id": node.get("id"),
+            "materials_path": node.get("path"),
+            "url": client.material_url(node),
+        })
+    emit(ctx, {
+        "ok": True,
+        "query": query,
+        "count": len(results),
+        "candidates": len(files),
+        "files": results,
+    })
+
+
 # ---------- submissions ----------
 @cli.command("submissions")
 @click.argument("url")

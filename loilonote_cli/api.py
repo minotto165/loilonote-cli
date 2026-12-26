@@ -865,8 +865,8 @@ class LoiLoClient:
             return f"{BASE_URL}/_/material-box/{gid}/{did}"
         return f"{BASE_URL}/_/material-box"
 
-    def get_material_text(self, node: Dict[str, Any]) -> Tuple[str, str]:
-        """Download a material document and extract text. Returns (text, content_type)."""
+    def download_material(self, node: Dict[str, Any]) -> Tuple[bytes, str]:
+        """Download the original bytes of a material file. Returns (data, content_type)."""
         proxy = node.get("asset_proxy")
         if not proxy:
             raise ApiError(f"document has no asset_proxy: {node.get('name')}")
@@ -876,6 +876,11 @@ class LoiLoClient:
             if k.lower() == "content-type":
                 ctype = v
                 break
+        return data, ctype
+
+    def get_material_text(self, node: Dict[str, Any]) -> Tuple[str, str]:
+        """Download a material document and extract text. Returns (text, content_type)."""
+        data, ctype = self.download_material(node)
         ext = (node.get("extension") or "").lower()
         text = extract_text_from_bytes(data, ext, ctype)
         return text, ctype
