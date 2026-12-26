@@ -1,12 +1,14 @@
-﻿# LoiLoNote CLI
+# LoiLoNote CLI
 
-LoiLoNote School（ロイロノート・スクール）の Web UI および内部 API を Playwright で自動操作するコマンドラインツールです。
+LoiLoNote School（ロイロノート・スクール）の内部 HTTP API を直接呼び出して操作するコマンドラインツールです。
 人間によるターミナル操作と、AI エージェントからのプログラム呼び出しの双方を想定しており、デフォルトで機械可読な JSON を出力します。
+読み取り・検索・資料ダウンロード・アップロードはすべて API 経由で動作し、ブラウザ（Playwright）が必要なのは初回ログインと一部の書き込み系補助コマンドのみです。
 
 ---
 
 ## 主な特徴
 
+- **API 直叩き** — ログイン後の認証トークンと Cookie を利用し、読み取り系コマンドはブラウザを起動せず高速に動作
 - **セッション管理** — 一度手動でログインすればセッション（`state.json`）を保存・再利用可能
 - **コース一覧・キャッシュ** — 所属コースと URL を一覧取得し、ローカルにキャッシュして高速再利用
 - **ノート管理** — コース内のノート一覧取得、横断検索、本文テキストの抽出
@@ -22,7 +24,8 @@ LoiLoNote School（ロイロノート・スクール）の Web UI および内�
 
 - **OS:** Windows / macOS / Linux（クロスプラットフォーム対応）
 - **Python:** 3.9 以上
-- **ブラウザ:** Playwright + Chromium
+- **ブラウザ:** Playwright + Chromium（初回ログインおよび一部の補助コマンドのみ）
+- **PDF 抽出（任意）:** `pypdf`、PyMuPDF、または `pdftotext` のいずれか。テキスト抽出できない PDF の OCR には PyMuPDF + pytesseract が必要
 
 ### OS 別の起動方法
 
@@ -40,8 +43,8 @@ LoiLoNote School（ロイロノート・スクール）の Web UI および内�
 git clone https://github.com/kunetinun/loilonote-cli.git
 cd loilonote-cli
 
-# 依存関係をインストール
-pip install -e .
+# 依存関係をインストール（PDF 抽出も使う場合は .[pdf] を付ける）
+pip install -e ".[pdf]"
 
 # Playwright 用の Chromium をインストール
 playwright install chromium
@@ -76,6 +79,8 @@ loilonote status
 loilonote courses
 ```
 
+以降の読み取り系コマンドは、`~/.loilonote/state.json` の Cookie から自動で認証トークンを取得して API を呼び出します（ブラウザは起動しません）。
+
 ---
 
 ## コマンド一覧
@@ -97,7 +102,10 @@ loilonote courses --refresh
 ### 資料箱（Materials）
 
 ```bash
-# 資料箱をキーワード検索
+# 資料箱直下（マイフォルダ / 学内共有）を一覧
+loilonote materials
+
+# 資料箱をキーワード検索（学内共有を含む全フォルダを並列走査）
 loilonote materials-search "英単語"
 
 # 検索して最初の一致を開き、本文テキストを取得
@@ -112,11 +120,11 @@ loilonote materials --path "学内共有/一年"
 # 資料箱のフォルダ構造を再帰的にツリー表示
 loilonote materials-tree --depth 3
 
-# 資料箱へファイルをアップロード（パス指定）
+# 資料箱へファイルをアップロード（パス指定・API の 3 ステップで送信）
 loilonote materials-upload "file.pdf" --path "マイフォルダ/同期用"
 
 # 資料箱へファイルをアップロード（フォルダ URL 直接指定・高速）
-loilonote materials-upload "file.pdf" --folder-url "https://loilonote.app/_/material-box/287069612"
+loilonote materials-upload "file.pdf" --folder-url "https://loilonote.app/_/material-box/<folder-id>"
 ```
 
 ### ノート・提出箱・送信
@@ -128,14 +136,18 @@ loilonote notes "https://loilonote.app/_/12345?tab=standardNoteList"
 # キャッシュ済みコースを横断してノートタイトルを検索
 loilonote notes-search "単語"
 
-# ノート・ページのテキストを取得
-loilonote note "https://loilonote.app/_/12345?tab=standardNoteList"
+# コースを横断してノート本文まで全文検索（本文はローカルにキャッシュ）
+loilonote notes-search-full "単語"
+loilonote notes-search-full "単語" --refresh
 
-# タイムライン（投稿・共有の履歴）を取得
+# ノート・ページのテキストを取得（ノート ID は URL の /_/<course>/<note> 部分）
+loilonote note "https://loilonote.app/_/12345/67890"
+
+# タイムライン（投稿・共有の履歴）を取得（API）
 loilonote timeline "https://loilonote.app/_/12345?tab=standardNoteList"
 loilonote timeline "https://loilonote.app/_/12345?tab=standardNoteList" --limit 10
 
-# タイムライン共有ノートを一括抽出（並列DL+キャッシュ、複数コース対応）
+# タイムライン共有ノートを一括抽出（並列DL+キャッシュ、複数コース対応・API）
 loilonote timeline-extract "https://loilonote.app/_/12345?tab=standardNoteList" --limit 50 --workers 8
 loilonote timeline-extract --all-courses --teachers-only --query 考査 --query 期末 --query-mode any --progress
 loilonote timeline-extract --all-courses --include-submissions --fetch-count 50 --no-text --fields timestamp,author,document_id,text_count
@@ -158,6 +170,7 @@ loilonote cache-prune --max-mb 500
 
 # ノート ID を指定してテキストを抽出（ZIP 内部を解析、PDF添付アセットも抽出）
 loilonote note-text 1458859786
+# note-text / note-inspect / notes-search-full でも PDF 添付アセットのテキストを抽出します
 
 # ノート ID を指定して内部構造を解析（カード・ガジェット・フレーム・PDF添付アセット）
 loilonote note-inspect 1458859786
@@ -166,9 +179,14 @@ loilonote note-inspect 1458859786
 loilonote note-download 1458859786
 loilonote note-download 1458859786 -o ./my_note.zip
 
-# 提出箱の一覧を取得
+# ローカル PDF のテキスト抽出 / OCR
+loilonote pdf-text ./document.pdf
+loilonote pdf-ocr ./scanned.pdf --lang jpn
+
+# 提出箱の一覧を取得（API）
 loilonote submissions "https://loilonote.app/_/12345?tab=submissionBox"
 
+# 以下は既存 UI 操作を利用するブラウザ補助コマンド（--headed を併用可能）
 # 提出箱へファイルをアップロード
 loilonote submit "file.pdf" "https://loilonote.app/_/12345?tab=submissionBox"
 
@@ -188,11 +206,11 @@ loilonote dump "https://loilonote.app/_/12345?tab=standardNoteList"
 
 | オプション | 説明 |
 |---|---|
-| `--headed` | ヘッドレスではなくブラウザウィンドウを表示して実行 |
-| `--slow N` | 操作ごとに N ミリ秒のスローモーション待機を挿入 |
+| `--headed` | ブラウザ補助コマンドでヘッドレスにせずウィンドウを表示 |
+| `--slow N` | ブラウザ操作ごとに N ミリ秒のスローモーション待機を挿入 |
 | `--human` | JSON ではなく人間が読みやすい形式で出力 |
-| `--timeout N` | ページ遷移のタイムアウト時間をミリ秒で指定（デフォルト: 60000） |
-| `--dump` | コマンド実行後にページの HTML とスクリーンショットを保存（デフォルト: 無効） |
+| `--timeout N` | API リクエスト/ページ遷移のタイムアウト時間をミリ秒で指定（デフォルト: 60000） |
+| `--dump` | ブラウザ補助コマンドのデバッグダンプ（現在は `dump` コマンド推奨） |
 | `--version` | バージョン情報を表示 |
 
 ### 出力形式（デフォルト JSON）
@@ -240,9 +258,9 @@ python -X utf8 loilonote_auto_upload.py --once
 | オプション | 説明 |
 |---|---|
 | `--watch-dir PATH` | 監視対象フォルダを指定（デフォルト: `~/Desktop/loilonote-upload`） |
-| `--folder-id ID` | アップロード先フォルダ ID（デフォルト: `287069612`） |
+| `--folder-id ID` | アップロード先フォルダ ID（未指定時は `--material-path` から自動解決。指定 ID にアクセスできない場合も自動解決にフォールバック） |
 | `--folder-url URL` | アップロード先フォルダ URL（auth_token 取得時に使用） |
-| `--material-path PATH` | 表示・ログ用の資料箱パス名（デフォルト: `マイフォルダ/同期用`） |
+| `--material-path PATH` | アップロード先の資料箱パス名（デフォルト: `マイフォルダ/同期用`）。フォルダが存在しない場合は親フォルダを使用 |
 | `--loilonote-dir DIR` | loilonote-cli のディレクトリパス |
 | `--once` | 常駐せず 1 回だけチェックして終了 |
 | `--interval N` | フォルダの監視間隔を秒単位で指定（デフォルト: 2） |
@@ -260,7 +278,7 @@ python -X utf8 loilonote_auto_upload.py --once
 
 ### 自動アップロードの補足
 
-- 初回実行時に Playwright 経由で auth_token を取得するため、ブラウザが一瞬起動します。取得したトークンは `.auth_token.json` にキャッシュされ、次回以降は再利用されます。
+- 初回実行時に Playwright 経由で auth_token を取得するため、ブラウザが一瞬起動します。取得したトークンは監視フォルダ内の `.auth_token.json` にキャッシュされ、次回以降は再利用されます。
 - 事前に `loilonote login` を実行し、`~/.loilonote/state.json` が作成されている必要があります。
 - 画像ファイル（`.png`, `.jpg` など）は縦横サイズを自動取得し、適切なメタデータ付きでアップロードされます。
 
@@ -273,13 +291,16 @@ python -X utf8 loilonote_auto_upload.py --once
 | ファイル | 役割 |
 |---|---|
 | `~/.loilonote/state.json` | ログイン済みブラウザセッション（Cookie / LocalStorage） |
+| `~/.loilonote/auth_token.json` | API 用の認証トークンキャッシュ（`state.json` から自動更新） |
 | `~/.loilonote/courses.json` | 取得済みコース一覧と URL のキャッシュ |
-| `~/.loilonote/out/` | `--dump` または `dump` コマンドで保存された HTML / PNG |
-| `.auth_token.json` | 自動アップロードスクリプト用の認証トークンキャッシュ |
+| `~/.loilonote/note_text_cache.json` | `notes-search-full` のノート本文キャッシュ |
+| `~/.loilonote/doc_cache/` | `timeline-extract` の共有ノート本文キャッシュ・添付PDFテキスト |
+| `~/.loilonote/out/` | `dump` コマンドで保存された HTML / PNG |
+| `.auth_token.json`（監視フォルダ内） | 自動アップロードスクリプト用の認証トークンキャッシュ |
 
 ### セキュリティ上の注意
 
-`state.json` と `.auth_token.json` にはアカウントの認証情報が含まれます。共有 PC での利用には注意し、Git リポジトリへ誤ってコミットしないよう管理してください。
+`state.json`、`auth_token.json`、監視フォルダ内の `.auth_token.json` にはアカウントの認証情報が含まれます。共有 PC での利用には注意し、Git リポジトリへ誤ってコミットしないよう管理してください。
 
 ---
 
@@ -296,7 +317,8 @@ python -X utf8 loilonote_auto_upload.py --once
 loilonote-cli/
 ├── loilonote_cli/
 │   ├── __init__.py
-│   ├── browser.py          # Playwright ブラウザ・セッション管理
+│   ├── api.py              # 内部 HTTP API クライアント（認証・読み取り・検索・アップロード・資料抽出）
+│   ├── browser.py          # Playwright ブラウザ・セッション管理（login・レガシー補助）
 │   ├── cli.py              # Click ベースの CLI コマンド定義
 │   └── selectors.py        # DOM セレクタ定義（UI 更新時の修正箇所）
 ├── tests/                  # テストコード
@@ -308,7 +330,9 @@ loilonote-cli/
 ## 既知の制限事項
 
 - **非公式の UI / 内部 API 操作:** 公式の公開 API は存在しないため、LoiLoNote 側のアップデートによりセレクタや内部 API 仕様が変わり、動作しなくなる場合があります。
-- **PDF テキスト抽出:** ブラウザ上のテキストレイヤーから取得しているため、PDF のエンコーディングによっては一部文字化けすることがあります。
+- **PDF テキスト抽出:** `pypdf` / PyMuPDF / `pdftotext` で抽出します。スキャン画像のみの PDF は OCR（PyMuPDF + pytesseract）が必要です。
+- **API 仕様の変更:** 内部 API は非公式のため、LoiLoNote 側のアップデートでエンドポイントやレスポンス形式が変わる可能性があります。
+- **ブラウザ補助コマンド:** `create-note` / `submit` / `send` は UI 操作依存のため、セレクタ変更の影響を受けます。
 - **ヘッドレスモード判定:** ヘッドレス環境では LoiLoNote 側に「ブラウザ非対応」の警告が表示される場合があります（init_script による DOM 除去で回避しています）。
 - **サンドボックス環境での制限:** Playwright は名前付きパイプを使用するため、制限の強いサンドボックス環境では権限昇格やサンドボックス外での実行が必要になることがあります。
 

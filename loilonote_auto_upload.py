@@ -36,7 +36,7 @@ from pathlib import Path
 
 # ===== Defaults =====
 DEFAULT_WATCH_DIR = Path.home() / "Desktop" / "loilonote-upload"
-DEFAULT_FOLDER_ID = 287069612  # "同期用" folder
+DEFAULT_FOLDER_ID = None  # 未指定時は material_path から自動解決
 DEFAULT_INTERVAL = 2
 DEFAULT_STABLE_CHECKS = 2
 DEFAULT_MAX_RETRIES = 3
@@ -129,6 +129,75 @@ def get_auth_token(auth_token_file: Path, folder_url: str, loilonote_cwd: Path) 
     if token:
         return token
     return get_auth_token_playwright(folder_url, loilonote_cwd, auth_token_file)
+
+
+def fetch_document_group_contents(group_id: int | str, auth_token: str) -> dict:
+    """Fetch a document group's contents from the internal API."""
+    url = (
+        f"https://n.loilo.tv/api/document_groups/{group_id}/contents"
+        f"?{urllib.parse.urlencode({'auth_token': auth_token})}"
+    )
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def resolve_folder_id(
+    auth_token: str,
+    folder_id: int | None,
+    material_path: str,
+    log_file: Path | None = None,
+) -> int | None:
+    """Resolve the upload destination folder ID.
+
+    An explicitly specified folder_id is validated first. If it is omitted or
+    inaccessible (e.g. belongs to another account), fall back to resolving
+    material_path under the user's private material box.
+    """
+    if folder_id is not None:
+        try:
+            fetch_document_group_contents(folder_id, auth_token)
+            return int(folder_id)
+        except Exception as e:
+            log(f"指定フォルダID {folder_id} にアクセスできません ({e})。パスから解決します。", log_file)
+
+    try:
+        contents = fetch_document_group_contents("private", auth_token)
+    except Exception as e:
+        log(f"マイフォルダの取得に失敗しました: {e}", log_file)
+        return None
+
+    current_id = contents.get("id")
+    parts = [p.strip() for p in material_path.split("/") if p.strip()]
+    if parts and parts[0] in {"マイフォルダ", "private"}:
+        parts = parts[1:]
+    elif parts:
+        log(f"ルート '{parts[0]}' は自動解決対象外のため マイフォルダ を使用します。", log_file)
+        parts = []
+
+    for part in parts:
+        subfolders = contents.get("subfolders", []) or []
+        sub = next((s for s in subfolders if s.get("name") == part), None)
+        if sub is None:
+            sub = next((s for s in subfolders if part in (s.get("name") or "")), None)
+        if sub is None:
+            parent_name = contents.get("name") or "マイフォルダ"
+            log(
+                f"フォルダ '{part}' が見つかりません。'{parent_name}' (ID: {current_id}) をアップロード先にします。",
+                log_file,
+            )
+            break
+        current_id = sub.get("id")
+        try:
+            contents = fetch_document_group_contents(current_id, auth_token)
+        except Exception as e:
+            log(f"フォルダ '{part}' (ID: {current_id}) の取得に失敗しました: {e}", log_file)
+            break
+
+    if current_id is None:
+        return None
+    log(f"アップロード先フォルダID: {current_id}", log_file)
+    return int(current_id)
 
 
 def get_cookies(loilonote_dir: Path) -> str:
@@ -308,7 +377,7 @@ def scan_and_upload(
     state_file: Path,
     auth_token_file: Path,
     log_file: Path,
-    folder_id: int,
+    folder_id: int | None,
     folder_url: str,
     loilonote_cwd: Path,
     material_path: str,
@@ -338,6 +407,11 @@ def scan_and_upload(
         log(f"Cookie取得失敗: {e}", log_file)
         return 0
 
+    resolved_folder_id = resolve_folder_id(auth_token, folder_id, material_path, log_file)
+    if resolved_folder_id is None:
+        log("アップロード先フォルダを解決できませんでした。", log_file)
+        return 0
+
     state = load_state(state_file)
 
     for p in files:
@@ -360,7 +434,7 @@ def scan_and_upload(
         key = file_key(p)
 
         t0 = time.time()
-        ok, detail = upload_file_api(p, auth_token, folder_id, cookies, debug=debug, log_file=log_file)
+        ok, detail = upload_file_api(p, auth_token, resolved_folder_id, cookies, debug=debug, log_file=log_file)
         elapsed = time.time() - t0
 
         # If auth expired, try to refresh token once
@@ -372,7 +446,7 @@ def scan_and_upload(
                     cookies = get_cookies(loilonote_dir)
                 except Exception:
                     pass
-                ok, detail = upload_file_api(p, auth_token, folder_id, cookies, debug=debug, log_file=log_file)
+                ok, detail = upload_file_api(p, auth_token, resolved_folder_id, cookies, debug=debug, log_file=log_file)
                 elapsed = time.time() - t0
 
         if ok:
@@ -401,8 +475,18 @@ def scan_and_upload(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="ロイロノート資料箱へ自動アップロード")
-    parser.add_argument("--watch-dir", type=Path, default=DEFAULT_WATCH_DIR, help="監視フォルダ (デフォルト: ~/Desktop/loilonote-upload)")
-    parser.add_argument("--folder-id", type=int, default=DEFAULT_FOLDER_ID, help="アップロード先フォルダID (デフォルト: 287069612)")
+    parser.add_argument(
+        "--watch-dir",
+        type=Path,
+        default=DEFAULT_WATCH_DIR,
+        help="監視フォルダ (デフォルト: ~/Desktop/loilonote-upload)",
+    )
+    parser.add_argument(
+        "--folder-id",
+        type=int,
+        default=DEFAULT_FOLDER_ID,
+        help="アップロード先フォルダID (未指定時は --material-path から自動解決)",
+    )
     parser.add_argument("--folder-url", type=str, default=None, help="アップロード先フォルダURL (auth_token取得用)")
     parser.add_argument("--material-path", type=str, default="マイフォルダ/同期用", help="表示用パス名")
     parser.add_argument("--loilonote-dir", type=Path, default=None, help="loilonote-cliのディレクトリ")
@@ -438,7 +522,11 @@ def main() -> int:
         if loilonote_cwd is None:
             loilonote_cwd = Path.cwd()
 
-    folder_url = args.folder_url or f"https://loilonote.app/_/material-box/{args.folder_id}"
+    folder_url = args.folder_url or (
+        f"https://loilonote.app/_/material-box/{args.folder_id}"
+        if args.folder_id
+        else "https://loilonote.app/_/material-box"
+    )
 
     watch_dir.mkdir(parents=True, exist_ok=True)
     uploaded_dir.mkdir(parents=True, exist_ok=True)
@@ -446,7 +534,7 @@ def main() -> int:
 
     state = load_state(state_file)
     log(f"監視開始: {watch_dir}", log_file)
-    log(f"アップロード先: {args.material_path} (フォルダID: {args.folder_id})", log_file)
+    log(f"アップロード先: {args.material_path} (フォルダID: {args.folder_id or '自動解決'})", log_file)
     if args.dump:
         log("デバッグモード: ON", log_file)
 

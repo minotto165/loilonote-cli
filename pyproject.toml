@@ -5,14 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "loilonote-cli"
 version = "0.4.0"
-description = "CLI tool to automate LoiLoNote School web UI via Playwright"
+description = "CLI tool for LoiLoNote School (direct API with optional browser helpers)"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.9"
 authors = [
     {name = "richi"},
 ]
-keywords = ["loilonote", "playwright", "automation", "cli"]
+keywords = ["loilonote", "api", "automation", "cli"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Console",
